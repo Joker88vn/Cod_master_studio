@@ -1,0 +1,9 @@
+package vn.cod.masteraudio;
+import android.app.Activity;import android.os.Bundle;import android.content.*;import android.net.Uri;import android.webkit.*;import java.io.*;import android.util.Base64;
+public class MainActivity extends Activity {
+ WebView w; ValueCallback<Uri[]> picker; byte[] pending;
+ @Override public void onCreate(Bundle b){super.onCreate(b);w=new WebView(this);setContentView(w);w.getSettings().setJavaScriptEnabled(true);w.getSettings().setAllowFileAccess(false);w.addJavascriptInterface(new Object(){@JavascriptInterface public void save(String data){try{pending=Base64.decode(data,Base64.DEFAULT);runOnUiThread(()->{Intent i=new Intent(Intent.ACTION_CREATE_DOCUMENT);i.setType("audio/wav");i.addCategory(Intent.CATEGORY_OPENABLE);i.putExtra(Intent.EXTRA_TITLE,"COD_Master.wav");startActivityForResult(i,2);});}catch(Exception e){runOnUiThread(()->android.widget.Toast.makeText(MainActivity.this,e.toString(),1).show());}}},"Native");
+ w.setWebChromeClient(new WebChromeClient(){@Override public boolean onShowFileChooser(WebView v,ValueCallback<Uri[]> c,FileChooserParams p){if(picker!=null)picker.onReceiveValue(null);picker=c;try{startActivityForResult(p.createIntent(),1);}catch(Exception e){picker.onReceiveValue(null);picker=null;}return true;}});
+ w.loadUrl("file:///android_asset/index.html");}
+ @Override protected void onActivityResult(int r,int s,Intent d){super.onActivityResult(r,s,d);if(r==1&&picker!=null){picker.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(s,d));picker=null;}if(r==2){if(s==RESULT_OK&&d!=null&&pending!=null)try(OutputStream o=getContentResolver().openOutputStream(d.getData())){o.write(pending);android.widget.Toast.makeText(this,"Đã lưu WAV",0).show();}catch(Exception e){android.widget.Toast.makeText(this,e.toString(),1).show();}pending=null;}}
+}
