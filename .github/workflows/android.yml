@@ -19,16 +19,16 @@ jobs:
           gradle-version: '8.9'
       - run: node tests/mobile-dsp.cjs
       - run: gradle :app:assembleDebug --no-daemon
-      - run: cp app/build/outputs/apk/debug/app-debug.apk COD-Master-Audio-V7.apk
-      - run: cp app/src/main/assets/index.html COD-Master-Audio-V7.html
+      - run: cp app/build/outputs/apk/debug/app-debug.apk COD-Master-Audio-V8.apk
+      - run: cp app/src/main/assets/index.html COD-Master-Audio-V8.html
       - uses: actions/upload-artifact@v4
         with:
-          name: COD-Master-Audio-V7
+          name: COD-Master-Audio-V8
           path: |
-            COD-Master-Audio-V7.apk
-            COD-Master-Audio-V7.html
+            COD-Master-Audio-V8.apk
+            COD-Master-Audio-V8.html
       - name: Publish beta
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "v7-beta-${GITHUB_RUN_NUMBER}" COD-Master-Audio-V7.apk COD-Master-Audio-V7.html --title "COD Master Audio V7 Studio beta ${GITHUB_RUN_NUMBER}" --prerelease --notes "Debug-signed. DSP smoke tests and Android compilation only; device testing pending."
+        run: gh release create "v8-beta-${GITHUB_RUN_NUMBER}" COD-Master-Audio-V8.apk COD-Master-Audio-V8.html --title "COD Master Audio V8 Pro beta ${GITHUB_RUN_NUMBER}" --prerelease --notes "Debug-signed. DSP smoke tests and Android compilation only; device testing pending."
 
