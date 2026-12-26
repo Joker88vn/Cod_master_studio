@@ -1,7 +1,23 @@
-const fs=require('fs'),vm=require('vm'),assert=require('assert');
-const html=fs.readFileSync('app/src/main/assets/index.html','utf8'),code=html.match(/<script>([\s\S]*?)<\/script>/)[1];new vm.Script(code);
-const start=code.indexOf('function bandStats('),end=code.indexOf('function updateReport(');
-const signalStart=code.indexOf('function signalMetrics('),signalEnd=code.indexOf('function drawMonitor(');
-const test=code.slice(start,end)+code.slice(signalStart,signalEnd)+'\n globalThis.f={bandStats,sectionPlan,loudness,limiter,encode,viewData,localLoudness,signalMetrics,spectralProfile,suggestTonal};';
-const sandbox={Float32Array,Float64Array,Uint8Array,ArrayBuffer,DataView,Blob,Math,db:x=>20*Math.log10(Math.max(1e-12,x)),amp:d=>10**(d/20),clamp:(x,a,b)=>Math.max(a,Math.min(b,x))};vm.createContext(sandbox);vm.runInContext(test,sandbox);
-(async()=>{let n=48000*6,l=new Float32Array(n),r=new Float32Array(n);for(let i=0;i<n;i++){l[i]=r[i]=.5*Math.sin(2*Math.PI*(i<96000?440:4200)*i/48000)}l[24000]=r[24000]=1.2;let buf={length:n,sampleRate:48000,numberOfChannels:2,getChannelData:i=>i?r:l};let spectral=sandbox.f.spectralProfile(buf);assert.equal(spectral.plan.length,3);assert(spectral.audible);assert(spectral.relative.every(Number.isFinite));assert(spectral.plan.every(x=>['harsh','ess','fizz'].every(k=>x[k]<=0&&x[k]>=-3)));let neutral={length:48000,sampleRate:48000,numberOfChannels:2,getChannelData:()=>new Float32Array(48000)};let silent=sandbox.f.spectralProfile(neutral);assert(!silent.audible);assert.deepEqual(JSON.parse(JSON.stringify(sandbox.f.suggestTonal(silent))),{mud:0,box:0});let plan=sandbox.f.sectionPlan(sandbox.f.bandStats(buf));assert.equal(plan.length,3);assert(plan.every(x=>Number.isFinite(x.ess)&&Number.isFinite(x.harsh)));let lu=sandbox.f.loudness(buf),v=sandbox.f.viewData(buf);assert(Math.abs(v.lufs-lu)<.001);assert(Number.isFinite(sandbox.f.localLoudness(v.frames,2,3)));assert.equal(v.max.length,1200);assert(Math.abs(sandbox.f.signalMetrics(l,r).phase-1)<1e-6);let m=sandbox.f.limiter(buf,-1);assert(m.tp<=-1);assert(m.trace.some(x=>x>0));for(let bits of [16,24]){let w=sandbox.f.encode(buf,bits),bytes=Buffer.from(await w.arrayBuffer());assert.equal(bytes.length,44+n*2*bits/8);assert.equal(bytes.toString('ascii',0,4),'RIFF');assert.equal(bytes.readUInt16LE(34),bits);assert.equal(bytes.readUInt32LE(40),n*2*bits/8)}console.log('V8 DSP tests passed (FFT band analysis and adaptive EQ included): section analysis, waveform, gated/short-term loudness, phase, peak estimates, limiter trace, PCM WAV')})().catch(e=>{console.error(e);process.exit(1)});
+const assert = require('assert'), fs = require('fs'), vm = require('vm'), dsp = require('../app/src/main/assets/dsp.js')(null), SR = 48000;
+new vm.Script(fs.readFileSync('app/src/main/assets/app.js', 'utf8'));
+const S = { clean: 0, low: 0, mid: 0, air: 0, harsh: 0, ess: 0, th: 0, ratio: 1, drive: 0, width: 100, mud: 0, box: 0, fizz: 0 };
+const run = (x, s = {}, target = -14, plan = []) => dsp.master({ L: x.slice(), R: x.slice(), settings: { ...S, ...s }, target, ceiling: -1, plan }, () => { });
+const rms = a => Math.sqrt(a.reduce((s, v) => s + v * v, 0) / a.length), dB = v => 20 * Math.log10(v + 1e-12);
+// Giọng (họa âm tới 1,65 kHz) và trống trầm: đầu vào không có gì trên 3,5 kHz, nên mọi thứ trên đó là tiếng rè do app tạo ra
+const n = SR * 8, x = new Float32Array(n);
+for (let i = 0; i < n; i++) { const t = i / SR, b = t % .5; let v = 0; for (let k = 1; k < 6; k++) v += Math.sin(2 * Math.PI * 330 * k * t + k) / k; x[i] = v * .2 + .5 * Math.sin(2 * Math.PI * 55 * b) * Math.exp(-b * 9) * (1 - Math.exp(-b * 300)) * (.5 + .5 * Math.cos(Math.PI * b / .5)); }
+const high = a => { const o = a.slice(); for (let i = 0; i < 5; i++) dsp.runBiquad(o, dsp.biquad('low', 4500, .7, -40)); return dB(rms(o.slice(SR, n - SR)) / rms(a)); };
+for (const [s, t] of [[{}, -10], [{ th: -22, ratio: 3, drive: 4 }, -10], [{ th: -18, ratio: 1.7, drive: 2 }, -14]]) {
+  const m = run(x, s, t), h = high(m.L); assert(h < -65, 'App tạo tiếng rè: ' + h.toFixed(1) + ' dB'); assert(m.view.tp <= -.98, 'Vượt đỉnh ' + m.view.tp); assert(m.L.every(Number.isFinite)); console.log('rè', h.toFixed(1), 'dB; TP', m.view.tp.toFixed(2), 'LUFS', m.view.lufs.toFixed(2));
+}
+assert(Math.abs(run(x).view.lufs + 14) < .5);
+// Khử rè = tắt, không EQ: chỉ thay đổi độ to
+{ const y = x.map(v => v * .3), m = run(y, {}, -20), k = m.L[SR] / y[SR]; let e = 0; for (let i = 0; i < n; i++) e = Math.max(e, Math.abs(m.L[i] - y[i] * k)); assert(e < 1e-4, 'Không trong suốt ' + e); }
+// Lọc phổ với mức 0 phải trả lại đúng bản gốc
+{ const c = dsp.spectralClean(x, x, 0, [], [0, 0, 0]); let e = 0; for (let i = 0; i < n; i++) e = Math.max(e, Math.abs(c.L[i] - x[i])); assert(e < 1e-5, 'Tái tạo sai ' + e); }
+// Tiếng lách tách được nối, tín hiệu sạch không bị đụng
+{ const y = x.slice(); for (let i = 9000; i < n - 100; i += 17777) { y[i] += .4; y[i + 1] -= .3; } const c = y.slice(), r = dsp.repair(c), q = x.slice(), r2 = dsp.repair(q); assert(r.clicks > 15); assert.equal(r2.clicks, 0); assert(rms(c.map((v, i) => v - x[i])) < rms(y.map((v, i) => v - x[i])) * .3); }
+// Đầu vào xấu: im lặng, rất ngắn, đỉnh vượt 0 dB
+for (const y of [new Float32Array(SR * 3), new Float32Array(3000).fill(.1), x.map(v => v * 4)]) { const m = run(y, { clean: 90, th: -20, ratio: 2, drive: 3 }, -14, dsp.profile({ L: y, R: y }).plan); assert(m.L.every(Number.isFinite)); assert(m.view.tp <= -.98); }
+for (const bits of [16, 24]) { const w = new DataView(dsp.wav({ L: x, R: x, bits })); assert.equal(w.byteLength, 44 + n * 2 * bits / 8); assert.equal(w.getUint16(34, true), bits); assert.equal(w.getUint32(40, true), n * 2 * bits / 8); }
+console.log('OK');
